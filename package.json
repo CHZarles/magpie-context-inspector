@@ -1,0 +1,41 @@
+{
+  "name": "magpie-context-inspector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Analyze request context composition and changes for context engineering through Magpie",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CHZarles/magpie-context-inspector.git"
+  },
+  "type": "module",
+  "main": "./src/hooks.ts",
+  "scripts": {
+    "test": "bun test",
+    "start": "bun run src/hooks.ts",
+    "preview": "MAGPIE_TRACE_PORT=3478 bun run src/hooks.ts",
+    "test:ui": "node --test test/ui-check.cjs"
+  },
+  "magpie": {
+    "hooks": "./src/hooks.ts",
+    "options": {
+      "gatewayTimeoutMs": 1000,
+      "port": 3478,
+      "recordRaw": false,
+      "retentionDays": 14,
+      "maxDatabaseMB": 512
+    },
+    "page": {
+      "title": "Context Inspector",
+      "titles": {
+        "zh": "上下文检查器"
+      },
+      "file": "page/plugin.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3478,
+        "option": "port"
+      }
+    }
+  }
+}

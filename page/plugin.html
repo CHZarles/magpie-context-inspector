@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Context Inspector</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="plugin.js" defer></script>
+</head>
+<body class="plugin-entry">
+  <main class="entry-dashboard">
+    <section class="entry-card" aria-labelledby="entry-title">
+      <header class="entry-heading">
+        <span class="entry-icon"><img src="icon.svg" alt="" width="24" height="24"></span>
+        <span class="entry-service" id="entry-service" data-state="loading" role="status" data-label="loading">正在读取地址</span>
+      </header>
+      <h1 id="entry-title" data-label="title">上下文轨迹</h1>
+      <p class="entry-description" data-label="description">查看模型请求、工具调用与上下文变化。</p>
+      <div class="entry-actions">
+        <button type="button" id="open-inspector" class="primary hidden"><span data-label="open">在浏览器打开</span><span aria-hidden="true">↗</span></button>
+        <button type="button" id="retry-address" class="primary hidden" data-label="retry">重新读取</button>
+        <div class="address-row">
+          <input id="inspector-address" aria-label="检查器地址" readonly>
+          <button type="button" id="copy-address" class="quiet" data-label="copy" disabled>复制地址</button>
+        </div>
+      </div>
+      <p id="entry-status" class="entry-status" role="status"></p>
+    </section>
+    <section class="entry-overview" aria-labelledby="entry-overview-title">
+      <h2 id="entry-overview-title" data-label="overview">采集概况</h2>
+      <dl class="entry-metrics">
+        <div><dt data-label="requests">近 24 小时请求</dt><dd id="entry-requests">—</dd></div>
+        <div><dt data-label="lastRequest">最近一次采集</dt><dd id="entry-last-request">—</dd></div>
+        <div><dt data-label="storage">内容存储模式</dt><dd id="entry-storage">—</dd></div>
+      </dl>
+      <p class="entry-privacy" data-label="privacy">轨迹存储在本机。默认仅保存摘要和结构信息。</p>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,7 @@
+node_modules/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+thoughts.jsonl
+page/inspector-port-*.js
+page/inspector-port-*.js.*.tmp
