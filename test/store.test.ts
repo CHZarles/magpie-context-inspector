@@ -94,6 +94,36 @@ describe("TraceStore", () => {
     expect(store.thoughts("codex:s1")).toHaveLength(0);
     expect(store.thoughts(null)[0]).toMatchObject({ traceId: null, associationMethod: "mismatch", confidence: 0 });
   });
+
+  test("records complete dialogue and tool text without storing raw bodies", () => {
+    const store = fixture();
+    const longText = "One line of dialogue.\n".repeat(45) + "END OF DIALOGUE";
+    const toolText = "Tool output line.\n".repeat(45) + "END OF TOOL OUTPUT";
+    const toolArgs = "tool argument ".repeat(45) + "END OF TOOL ARGUMENT";
+    const messages = [{ role: "system", content: toolText }, { role: "user", content: longText }, { role: "assistant", content: "", tool_calls: [{ id: "call-1", function: { name: "run", arguments: toolArgs } }] }, { role: "tool", tool_call_id: "call-1", content: toolText }];
+    const parsed = parseRequest("chat", { messages })!;
+    store.setConversationText(true);
+    store.begin({ id: "dialogue", ctx: { session: "s1" }, parsed, body: { messages } });
+    const row = store.finish("dialogue", { text: longText, toolCalls: [], reasoningSummary: toolText, usage: { source: "unknown", input: null, output: null, cached: null, cacheWrite: null, reasoning: null } }, true, {})!;
+    expect(row.requestJson).toBeNull();
+    expect(row.responseJson).toBeNull();
+    expect(JSON.parse(row.parsedRequestJson).messages[1].text).toBe(longText);
+    expect(JSON.parse(row.parsedRequestJson).messages[2].toolCalls[0].arguments).toBe(toolArgs);
+    expect(JSON.parse(row.parsedRequestJson).messages[3].text).toBe(toolText);
+    expect(JSON.parse(row.parsedResponseJson).text).toBe(longText);
+    expect(row.parsedRequestJson).toContain("END OF TOOL OUTPUT");
+    expect(row.parsedResponseJson).not.toContain("END OF TOOL OUTPUT");
+    store.setRaw(true);
+    store.begin({ id: "raw", ctx: { session: "s1" }, parsed, body: { messages } });
+    store.setRaw(false);
+    expect(store.get("raw")?.requestJson).toBeNull();
+    expect(JSON.parse(store.get("raw")!.parsedRequestJson).messages[1].text).toBe(longText);
+    expect(JSON.parse(store.get("raw")!.parsedRequestJson).messages[2].toolCalls[0].arguments).toBe(toolArgs);
+    expect(JSON.parse(store.get("raw")!.parsedRequestJson).messages[3].text).toBe(toolText);
+    store.setConversationText(false);
+    const later = store.begin({ id: "summary", ctx: { session: "s1" }, parsed, body: { messages } });
+    expect(JSON.parse(later.parsedRequestJson).messages[1].text).toEndWith("[truncated]");
+  });
 });
 
 test("SQLite is available without native build dependencies", () => {

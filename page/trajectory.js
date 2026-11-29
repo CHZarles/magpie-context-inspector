@@ -22,6 +22,35 @@ export function componentDelta(current, previous) {
   };
 }
 
+function afterReplacement(messages, previous, shared) {
+  const remaining = new Map();
+  for (const message of previous) {
+    if (message.kind !== "user") continue;
+    const key = signature(message);
+    remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  }
+  return messages.filter((message, index) => {
+    if (message.kind === "user") {
+      const key = signature(message);
+      const count = remaining.get(key);
+      if (count > 0) {
+        remaining.set(key, count - 1);
+        return false;
+      }
+    }
+    return index >= shared;
+  });
+}
+
+function codexContext(agent, message) {
+  if (agent !== "codex" || message.kind !== "user") return "";
+  const text = message.text.trimStart();
+  if (/^# AGENTS\.md instructions for [^\n]+\n\s*<INSTRUCTIONS>/.test(text)) return "工作区指令";
+  if (/^<external_browser_tabs>\s*<in-app-browser-context\b[^>]*\bsource="ambient-ui-state"/.test(text)) return "浏览器状态";
+  if (text.startsWith("Another language model started to solve this problem and produced a summary of its thinking process.") && text.includes("Here is the summary produced by the other language model")) return "会话交接";
+  return "";
+}
+
 export function projectTrajectory(requests, prefix = {}) {
   const events = [];
   const calls = new Map();
@@ -40,8 +69,9 @@ export function projectTrajectory(requests, prefix = {}) {
     const delta = componentDelta(components, continuation ? previousComponents.filter((item) => components.some((current) => identity(current) === identity(item))) : previousComponents);
     let shared = 0;
     while (!continuation && shared < messages.length && shared < previousMessages.length && signature(messages[shared]) === signature(previousMessages[shared])) shared++;
-    const fresh = messages.slice(shared);
-    const user = fresh.findLast((message) => message.kind === "user");
+    const replaced = !continuation && shared < previousMessages.length;
+    const fresh = replaced ? afterReplacement(messages, previousMessages, shared) : messages.slice(shared);
+    const user = fresh.findLast((message) => message.kind === "user" && !codexContext(request.agent, message));
     const explicitCompaction = request.request?.hasCompactionMarker && fresh.some((message) => isCompaction(message) && !compactions.has(signature(message)));
     const betweenTurns = explicitCompaction && !user && !request.response?.text && !request.response?.toolCalls?.length && !fresh.some((message) => message.kind === "tool_result" || message.toolCalls?.length);
     const requestNumber = (prefix.count ?? 0) + index + 1;
@@ -64,7 +94,7 @@ export function projectTrajectory(requests, prefix = {}) {
     if (added.length || changed.length || removed.length) {
       add("context", index === 0 ? `${prefix.count ? "已加载起点的" : "初始"}指令与工具 · ${added.length} 项` : `指令与工具更新 · 新增 ${added.length}、修改 ${changed.length}、移除 ${removed.length}`, { components: [...added, ...changed], removed });
     }
-    if (!continuation && shared < previousMessages.length) add("context", `历史上下文已替换 · 原 ${previousMessages.length} 条，现 ${messages.length} 条`, { note: "根据相邻请求的消息快照识别替换，不据此推断压缩。" });
+    if (replaced) add("context", `历史上下文已替换 · 原 ${previousMessages.length} 条，现 ${messages.length} 条`, { note: "根据相邻请求的消息快照识别替换，不据此推断压缩。匹配到的旧用户消息不会再次显示。" });
     const tool = (call, fromResponse = false) => {
       const key = call.id && JSON.stringify([call.id, call.name]);
       let event = key && issuedCalls.has(key) ? calls.get(call.id) : null;
@@ -100,6 +130,11 @@ export function projectTrajectory(requests, prefix = {}) {
       }
       for (const call of message.toolCalls ?? []) tool(call);
       if (!message.text && !message.imageCount && !message.attachments?.length) continue;
+      const clientContext = codexContext(request.agent, message);
+      if (clientContext) {
+        add("context", `客户端上下文 · ${clientContext}`, { content: message.text, message });
+        continue;
+      }
       if (message.kind === "assistant" && skipResponse === message.text) { skipResponse = ""; continue; }
       if (message.kind === "reasoning" && skipSummary === message.text) { skipSummary = ""; continue; }
       add(message.kind === "user" ? "user" : message.kind === "assistant" || message.kind === "reasoning" ? "assistant" : "context", message.text, { content: message.text, message });
@@ -125,4 +160,45 @@ export function projectTrajectory(requests, prefix = {}) {
 
 function isCompaction(message) {
   return message.kind === "compaction" || (message.role === "system" && message.kind === "other" && message.text === "[compaction item]");
+}
+
+export function conversationMarkdown(requests, roles, keyword) {
+  const query = keyword.trim().toLowerCase();
+  const main = requests.filter((request) => request.kind !== "subagent");
+  const fullMessages = new Map();
+  const cutoff = "\n[truncated]";
+  for (const request of main) {
+    for (const message of request.request?.messages ?? []) {
+      if (roles.has(message.kind) && message.fingerprint && !message.text.endsWith(cutoff)) {
+        fullMessages.set(signature(message), message.text);
+      }
+    }
+  }
+  const sections = [];
+  let hasSummary = false;
+  for (const event of projectTrajectory(main)) {
+    if (!roles.has(event.kind) || (!event.output && event.message?.kind !== event.kind)) continue;
+    let text = event.content;
+    let summary = false;
+    if (text?.endsWith(cutoff)) {
+      const original = event.message?.fingerprint ? fullMessages.get(signature(event.message)) : undefined;
+      const prefix = text.slice(0, -cutoff.length);
+      if (original?.startsWith(prefix) && original.length > prefix.length) {
+        text = original;
+      } else {
+        const longer = event.output ? main[event.requestIndex].responseSummary : undefined;
+        text = longer?.length > prefix.length ? longer : prefix;
+        summary = true;
+      }
+    }
+    if (!text?.trim() || (query && !text.toLowerCase().includes(query))) continue;
+    hasSummary ||= summary;
+    let fenceLength = 3;
+    for (const match of text.matchAll(/~{3,}/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
+    const fence = "~".repeat(fenceLength);
+    const time = event.startedAt == null ? "" : ` · ${new Date(event.startedAt).toISOString()}`;
+    sections.push(`## ${eventLabels[event.kind]}${time}${summary ? " · 已存摘要" : ""}\n\n${fence}\n${text}\n${fence}`);
+  }
+  const note = hasSummary ? "> 标为「已存摘要」的消息只保留了部分正文或丢失了原有排版。\n\n" : "";
+  return sections.length ? `# 对话记录\n\n${note}${sections.join("\n\n")}\n` : "";
 }

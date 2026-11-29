@@ -50,6 +50,20 @@ test("status reports the local address and persisted raw preference", async () =
   expect(await response.json()).toMatchObject({ ok: true, url: base, recordRaw: true });
 });
 
+test("recording modes are exclusive and require a local inspector", async () => {
+  const { base } = await setup();
+  const set = (origin: string, settings: Record<string, boolean>) => fetch(`${base}/api/settings`, {
+    method: "POST", headers: { "Content-Type": "application/json", Origin: origin },
+    body: JSON.stringify(settings),
+  });
+  expect((await set("null", { recordConversationText: true })).status).toBe(403);
+  expect(await (await fetch(`${base}/api/status`)).json()).toMatchObject({ recordRaw: false, recordConversationText: false });
+  expect(await (await set(base, { recordConversationText: true })).json()).toEqual({ recordRaw: false, recordConversationText: true });
+  expect(await (await set(base, { recordRaw: true })).json()).toEqual({ recordRaw: true, recordConversationText: false });
+  expect(await (await set(base, { recordRaw: false, recordConversationText: true })).json()).toEqual({ recordRaw: false, recordConversationText: true });
+  expect(await (await fetch(`${base}/api/status`)).json()).toMatchObject({ recordRaw: false, recordConversationText: true });
+});
+
 test("rejects a foreign Origin and accepts the sandboxed page", async () => {
   const { base } = await setup();
   expect((await fetch(`${base}/api/sessions`, { headers: { Origin: "https://evil.example" } })).status).toBe(403);
@@ -67,16 +81,17 @@ test("rejects oversized JSON with a response and keeps the service available", a
 });
 
 test("thought ingestion accepts arrays, deduplicates and exposes unassociated events", async () => {
-  const { base } = await setup();
+  const { base, store } = await setup();
   const response = await fetch(`${base}/api/thoughts`, {
     method: "POST", headers: { "Content-Type": "application/json", Origin: "null" },
-    body: JSON.stringify([{ id: "t1", source: "collector", content: "first" }, { id: "t1", source: "collector", content: "changed" }]),
+    body: JSON.stringify([{ id: "t1", source: "collector", content: "first", authorization: "private-secret" }, { id: "t1", source: "collector", content: "changed" }]),
   });
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ results: ["inserted", "duplicate"] });
   const events = await (await fetch(`${base}/api/thoughts`, { headers: { Origin: "null" } })).json() as { events: unknown[] };
   expect(events.events).toHaveLength(1);
   expect(events.events[0]).toMatchObject({ id: "t1", content: "first" });
+  expect((store.db.query("SELECT raw_json FROM thought_events WHERE id = ?").get("t1") as { raw_json: string }).raw_json).toContain("private-secret");
 });
 
 test("demo seed and clear are available through the page API", async () => {

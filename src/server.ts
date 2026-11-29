@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TraceStore } from "./store";
-import { redact } from "./privacy";
 import { contextDiff } from "./diff";
 import { component } from "./parsers/common";
 
@@ -68,6 +67,7 @@ function handle(request: IncomingMessage, response: ServerResponse, store: Trace
     if (request.method === "GET" && url.pathname === "/api/version") return json(response, 200, { version: 1 });
     if (request.method === "GET" && url.pathname === "/api/status") return json(response, 200, {
       ok: true, url: `http://${host}`, recordRaw: store.recordRaw(),
+      recordConversationText: store.recordConversationText(),
       sessions: store.sessions().length,
     });
     if (request.method === "GET" && url.pathname === "/api/model-windows") {
@@ -108,12 +108,24 @@ function handle(request: IncomingMessage, response: ServerResponse, store: Trace
     }
     if (request.method === "POST" && url.pathname === "/api/thoughts") return readJson(request, response, (body) => {
       const events = Array.isArray(body) ? body : [body];
-      const results = events.map((event) => store.addThought(redact(event) as Record<string, unknown>));
+      const results = events.map((event) => store.addThought(event as Record<string, unknown>));
       json(response, 200, { results });
     });
     if (request.method === "POST" && url.pathname === "/api/settings") return readJson(request, response, (body) => {
-      if (typeof body.recordRaw === "boolean") store.setRaw(body.recordRaw);
-      json(response, 200, { recordRaw: body.recordRaw === true });
+      if (typeof body.recordConversationText === "boolean" && origin !== `http://${host}`) {
+        return json(response, 403, { error: "same-origin inspector required" });
+      }
+      if (body.recordRaw === true) {
+        store.setConversationText(false);
+        store.setRaw(true);
+      } else if (body.recordConversationText === true) {
+        store.setConversationText(true);
+        store.setRaw(false);
+      } else {
+        if (typeof body.recordConversationText === "boolean") store.setConversationText(body.recordConversationText);
+        if (typeof body.recordRaw === "boolean") store.setRaw(body.recordRaw);
+      }
+      json(response, 200, { recordRaw: store.recordRaw(), recordConversationText: store.recordConversationText() });
     });
     if (request.method === "POST" && url.pathname === "/api/demo") {
       seedDemo(store);

@@ -1,6 +1,5 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync, statSync, watch, type FSWatcher } from "node:fs";
 import { dirname } from "node:path";
-import { redact } from "./privacy";
 import type { TraceStore } from "./store";
 
 export interface ThoughtCollector {
@@ -37,7 +36,7 @@ export function startThoughtCollector(store: TraceStore, path: string): ThoughtC
       carry = lines.pop() ?? "";
       for (const line of lines) {
         if (!line.trim()) continue;
-        try { store.addThought(redact(JSON.parse(line)) as Record<string, unknown>); } catch {}
+        try { store.addThought(JSON.parse(line) as Record<string, unknown>); } catch {}
       }
     } finally {
       closeSync(fd);
@@ -60,5 +59,5 @@ export function thoughtExample(): string {
 }
 
 export function appendThought(path: string, event: Record<string, unknown>): void {
-  appendFileSync(path, `${JSON.stringify(redact(event))}\n`, { mode: 0o600 });
+  appendFileSync(path, `${JSON.stringify(event)}\n`, { mode: 0o600 });
 }

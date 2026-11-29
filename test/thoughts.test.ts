@@ -8,7 +8,7 @@ import { appendThought, startThoughtCollector } from "../src/thoughts";
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const run of cleanup.splice(0)) run(); });
 
-test("JSONL collector imports events and redacts credentials", async () => {
+test("JSONL collector preserves credentials in events", async () => {
   const folder = mkdtempSync(join(tmpdir(), "magpie-thoughts-test-"));
   const path = join(folder, "thoughts.jsonl");
   const store = new TraceStore({ path: join(folder, "trace.sqlite"), recordRaw: false, retentionDays: 14, maxDatabaseMB: 64 });
@@ -18,7 +18,8 @@ test("JSONL collector imports events and redacts credentials", async () => {
   await Bun.sleep(100);
   expect(store.thoughts(null)).toHaveLength(1);
   expect(store.thoughts(null)[0]).toMatchObject({ id: "thought-1", associationMethod: "unassociated" });
-  expect(readFileSync(path, "utf8")).not.toContain("secret");
+  expect(readFileSync(path, "utf8")).toContain("secret");
+  expect((store.db.query("SELECT raw_json FROM thought_events WHERE id = ?").get("thought-1") as { raw_json: string }).raw_json).toContain("secret");
   appendThought(path, { id: "thought-1", source: "collector", content: "changed" });
   await Bun.sleep(100);
   expect(store.thoughts(null)).toHaveLength(1);

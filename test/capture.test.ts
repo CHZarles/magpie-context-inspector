@@ -70,3 +70,15 @@ test("applies validated hook options without depending on response delivery", as
   expect(store.recordRaw()).toBe(true);
   expect(store.latest()[0].requestJson).toContain("hello");
 });
+
+test("raw capture preserves credential values in requests and responses", async () => {
+  const { store, capture } = setup();
+  store.setRaw(true);
+  const ctx: HookContext = { protocol: "chat", session: "s1", state: {} };
+  await capture.onRequest({
+    model: "gpt-5", authorization: "Bearer request-secret", messages: [{ role: "user", content: "hello" }],
+  }, ctx);
+  expect(store.latest()[0].requestJson).toContain("Bearer request-secret");
+  capture.onResponse({ choices: [{ message: { content: "done" } }], access_token: "response-secret" }, { ...ctx, success: true });
+  expect(store.latest()[0].responseJson).toContain("response-secret");
+});

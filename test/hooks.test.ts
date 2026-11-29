@@ -9,7 +9,7 @@ async function runHook(check: string, port: number) {
   mkdirSync(join(directory, "page"));
   const child = Bun.spawn([process.execPath, "-e", `
     import assert from "node:assert/strict";
-    import { readFileSync } from "node:fs";
+    import { readdirSync, readFileSync } from "node:fs";
     import { join } from "node:path";
     import plugin, { onRequest, onResponse, store } from "./src/hooks";
     import { TraceStore } from "./src/store";
@@ -44,6 +44,32 @@ function reservePort() {
   return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null, { status: 503 }) });
 }
 
+test("reuses an inspector already listening on the preferred port", async () => {
+  const existing = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/health") return Response.json({ ok: true });
+      if (path === "/api/version") return Response.json({ version: 1 });
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    await runHook(`
+      const portFile = join("page", ".runtime", "inspector-port-" + port + ".js");
+      const published = readFileSync(portFile, "utf8").match(/^globalThis\\.inspectorPort = (\\d+);/);
+      assert.ok(published);
+      assert.equal(Number(published[1]), port);
+      assert.equal((await fetch(base + "/api/version")).status, 200);
+      await request();
+      assert.equal(store.latest().length, 1);
+    `, existing.port!);
+  } finally {
+    await existing.stop();
+  }
+});
+
 test("publishes a working fallback address when the preferred port is occupied", async () => {
   const occupied = reservePort();
   try {
@@ -51,14 +77,16 @@ test("publishes a working fallback address when the preferred port is occupied",
       await request();
       await request();
       assert.equal(store.latest().length, 2);
-      const portFile = join("page", "inspector-port-" + port + ".js");
+      const pageFiles = readdirSync("page").filter(name => !name.startsWith("."));
+      assert.deepEqual(pageFiles, [], "starting the inspector changed files watched for plugin reloads");
+      const portFile = join("page", ".runtime", "inspector-port-" + port + ".js");
       const published = readFileSync(portFile, "utf8").match(/^globalThis\\.inspectorPort = (\\d+);/);
       assert.ok(published);
       assert.notEqual(Number(published[1]), port);
       const actual = "http://127.0.0.1:" + published[1];
       assert.equal((await fetch(base + "/api/health")).status, 503);
       const status = await (await fetch(actual + "/api/status")).json();
-      assert.deepEqual(status, { ok: true, url: actual, recordRaw: false, sessions: 1 });
+      assert.deepEqual(status, { ok: true, url: actual, recordRaw: false, recordConversationText: false, sessions: 1 });
       store.db.query("UPDATE traces SET started_at = ? WHERE id = ?").run(Date.now() - 25 * 3600_000, store.latest()[1].id);
       const { requests, lastRequestAt, recordRaw } = store.dashboard();
       assert.equal(requests, 1);
@@ -78,7 +106,7 @@ test("the page's raw preference wins over hook defaults and survives reopening t
     const reply = { choices: [{ message: { content: "Recorded response" } }] };
     const first = await request({ port, recordRaw: true });
     assert.match(store.get(first.state.traceId).requestJson, /Recorded request/);
-    const published = readFileSync(join("page", "inspector-port-" + port + ".js"), "utf8");
+    const published = readFileSync(join("page", ".runtime", "inspector-port-" + port + ".js"), "utf8");
     assert.ok(published.startsWith("globalThis.inspectorPort = " + port + ";"));
     const dashboard = JSON.parse(published.match(/globalThis\\.inspectorDashboard = (.*);/)[1]);
     assert.equal(dashboard.requests, 0);
