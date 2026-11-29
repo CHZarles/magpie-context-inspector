@@ -1,6 +1,6 @@
 import { setupOverview } from "./overview.js";
 import { codeProgram, dateTime, duration, escapeHtml, number, setupInspector } from "./inspector.js";
-import { componentsOf, eventLabels, projectTrajectory, statusLabels } from "./trajectory.js";
+import { componentsOf, conversationMarkdown, eventLabels, projectTrajectory, statusLabels } from "./trajectory.js";
 
 const $ = (id) => document.getElementById(id);
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
@@ -62,8 +62,8 @@ function renderSessions() {
   }
 }
 
-function readPage(key, before) {
-  return api(`/api/trajectory?${new URLSearchParams({ key, ...(before ? { before } : {}) })}`);
+function readPage(key, before, signal) {
+  return api(`/api/trajectory?${new URLSearchParams({ key, ...(before ? { before } : {}) })}`, { signal });
 }
 
 function mergePages(...pages) {
@@ -174,6 +174,7 @@ function updateHeader() {
   renderSessions();
   const session = state.sessions.find((item) => item.sessionKey === state.selected);
   $("session-title").textContent = session?.title ?? "选择一个会话";
+  $("open-export").disabled = !session;
   $("session-meta").textContent = session ? `${state.requests.length} / ${session.requestCount} 请求 · ${session.cwd || session.sessionId || "未关联会话"}` : "";
   $("empty").classList.toggle("hidden", state.initialLoading || Boolean(state.requests.length));
   $("initial-loading").classList.toggle("hidden", !state.initialLoading);
@@ -358,7 +359,78 @@ function toggleSet(ids, set, expand) {
   renderRows();
 }
 
+function setupExport() {
+  const dialog = $("conversation-export");
+  const form = $("export-form");
+  const status = $("export-status");
+  const filters = $("export-filters");
+  const download = $("download-conversation");
+  let sessionKey;
+  let pending;
+
+  $("open-export").onclick = () => {
+    const session = state.sessions.find((item) => item.sessionKey === state.selected);
+    if (!session) return;
+    pending?.abort();
+    pending = undefined;
+    sessionKey = session.sessionKey;
+    $("export-session").textContent = session.title || "未命名会话";
+    form.reset();
+    $("export-keyword").value = $("search").value;
+    status.textContent = "";
+    filters.disabled = download.disabled = false;
+    dialog.showModal();
+  };
+  form.oninput = () => {
+    download.disabled = !filters.querySelector("input[type=checkbox]:checked");
+    status.textContent = "";
+  };
+  dialog.onclose = () => { if (!dialog.open) pending?.abort(); };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (pending) return;
+    const roles = new Set(new FormData(form).getAll("role"));
+    if (!roles.size) return;
+    const key = sessionKey;
+    const keyword = $("export-keyword").value;
+    const request = new AbortController();
+    pending = request;
+    filters.disabled = download.disabled = true;
+    status.textContent = "正在读取会话记录…";
+    try {
+      const pages = [];
+      let before;
+      do {
+        const page = await readPage(key, before, request.signal);
+        pages.push(page.requests);
+        before = page.older;
+      } while (before);
+      if (request.signal.aborted || !dialog.open) return;
+      const markdown = conversationMarkdown(pages.reverse().flat(), roles, keyword);
+      if (!markdown) {
+        status.textContent = "没有符合筛选条件的消息。";
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "magpie-conversation.md";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      status.textContent = "已发起 Markdown 下载。";
+    } catch (error) {
+      if (!request.signal.aborted) status.textContent = error.status === 409 ? "会话记录已变化，请重试。" : "无法读取会话，请重试。";
+    } finally {
+      if (pending === request) {
+        pending = undefined;
+        filters.disabled = download.disabled = false;
+      }
+    }
+  };
+}
+
 async function boot() {
+  setupExport();
   $("session-search").oninput = renderSessions;
   $("sessions").onclick = (click) => {
     const key = click.target.closest("[data-session]")?.dataset.session;
@@ -403,7 +475,7 @@ async function boot() {
     renderWindow();
   }, { passive: true });
   new ResizeObserver(renderWindow).observe(ledger);
-  document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !$("lightbox").open) closeDetail(); });
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !document.querySelector("dialog[open]")) closeDetail(); });
   $("clear").onclick = async () => {
     if (!confirm("确定清空所有上下文和独立采集记录？此操作不可撤销。")) return;
     try { await api("/api/traces", { method: "DELETE" }); state.sessions = []; resetSession(null); await refreshSessions(); toast("记录已清空"); }
@@ -413,15 +485,35 @@ async function boot() {
     const input = event.target;
     input.disabled = true;
     try {
-      const settings = await api("/api/settings", { method: "POST", body: JSON.stringify({ recordRaw: input.checked }) });
+      const settings = await api("/api/settings", { method: "POST", body: JSON.stringify({ recordRaw: input.checked, ...(input.checked ? { recordConversationText: false } : {}) }) });
       input.checked = settings.recordRaw;
+      $("conversation-text").checked = settings.recordConversationText;
       closeDetail();
       if (!settings.recordRaw && state.selected) await loadSession(state.selected, true);
-      toast(settings.recordRaw ? "后续请求将保存原文" : "已停止原文记录，已保存原文已清除");
+      toast(settings.recordRaw ? "后续请求/响应将保存完整 JSON 正文" : "已停止保存完整请求/响应包");
     } catch (error) { input.checked = !input.checked; toast(error.message); }
     finally { input.disabled = false; }
   };
-  try { $("raw").checked = (await api("/api/status")).recordRaw === true; $("raw").disabled = false; }
+  $("conversation-text").onchange = async (event) => {
+    const input = event.target;
+    input.disabled = true;
+    try {
+      const settings = await api("/api/settings", { method: "POST", body: JSON.stringify({ recordConversationText: input.checked, ...(input.checked ? { recordRaw: false } : {}) }) });
+      input.checked = settings.recordConversationText;
+      $("raw").checked = settings.recordRaw;
+      closeDetail();
+      if (state.selected) await loadSession(state.selected, true);
+      toast(settings.recordConversationText ? "后续会保存完整对话文字和工具内容" : "后续记录将只保存截断摘要");
+    } catch (error) { input.checked = !input.checked; toast(error.message); }
+    finally { input.disabled = false; }
+  };
+  try {
+    const settings = await api("/api/status");
+    $("raw").checked = settings.recordRaw === true;
+    $("conversation-text").checked = settings.recordConversationText === true;
+    $("raw").disabled = false;
+    $("conversation-text").disabled = false;
+  }
   catch (error) { toast(`无法读取记录设置：${error.message}`); }
   void refreshModelWindows();
   await refreshSessions();

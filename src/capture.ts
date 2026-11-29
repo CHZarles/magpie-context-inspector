@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { TraceStore } from "./store";
 import { parseRequest, parseResponse } from "./parsers";
 import { contextDiff } from "./diff";
-import { redact } from "./privacy";
 import type { HookContext, ParsedRequest } from "./types";
 
 export function createCapture(targetStore: TraceStore) {
@@ -14,10 +13,9 @@ export function createCapture(targetStore: TraceStore) {
       try {
         applyOptions(targetStore, ctx.options);
         const protocol = ctx.protocol === "chat" || ctx.protocol === "responses" ? ctx.protocol : undefined;
-        const safe = redact(body);
-        const parsed = parseRequest(protocol, safe, ctx);
+        const parsed = parseRequest(protocol, body, ctx);
         if (!parsed) return undefined;
-        const row = targetStore.begin({ id: traceId, ctx, parsed, body: safe });
+        const row = targetStore.begin({ id: traceId, ctx, parsed, body });
         setTimeout(() => computeDiff(targetStore, traceId, row.sessionKey), 0).unref();
       } catch {
         delete privateState.traceId;
@@ -29,9 +27,8 @@ export function createCapture(targetStore: TraceStore) {
       if (typeof traceId !== "string") return;
       try {
         const protocol = ctx.protocol === "chat" || ctx.protocol === "responses" ? ctx.protocol : undefined;
-        const safe = redact(reply);
-        const response = parseResponse(protocol, safe);
-        targetStore.finish(traceId, response, ctx.success, safe, ctx.success === false ? "response failed" : undefined);
+        const response = parseResponse(protocol, reply);
+        targetStore.finish(traceId, response, ctx.success, reply, ctx.success === false ? "response failed" : undefined);
       } catch {
         return;
       }

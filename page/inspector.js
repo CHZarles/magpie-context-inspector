@@ -36,6 +36,11 @@ function parse(value) {
   try { return JSON.parse(value); } catch { return undefined; }
 }
 
+function prettyJSON(value) {
+  const parsed = parse(value);
+  return parsed === undefined ? value || "（无参数）" : JSON.stringify(parsed, null, 2);
+}
+
 export function codeProgram(event) {
   if (!['run_code', 'cua_run_code'].includes(event.call?.name)) return null;
   const raw = event.call.arguments;
@@ -50,10 +55,16 @@ export function codeProgram(event) {
   return { raw, source: args.code, description: args.description?.trim() || args.code.split(/\r?\n/).find((line) => line.trim())?.trim() || "", language: (declared && !["typescript", "python"].includes(declared)) || ts === python ? null : ts ? "typescript" : "python" };
 }
 
+function shellProgram(event) {
+  const args = parse(event.call?.arguments);
+  const source = typeof args?.command === "string" ? args.command : typeof args?.cmd === "string" ? args.cmd : null;
+  return source && /bash|shell|terminal|exec|command/i.test(event.call?.name ?? "") ? { source, language: "bash" } : null;
+}
+
 function highlight(line, language) {
   if (!language) return escapeHtml(line);
-  const keywords = language === "python" ? "async|await|def|return|import|from|as|class|if|elif|else|with|for|in|while|try|except|raise|None|True|False" : "async|await|const|let|var|function|return|type|interface|import|from|export|class|new|if|else|for|of|try|catch|throw|null|true|false";
-  const tokens = new RegExp(`${language === "python" ? "#.*" : "//.*"}|"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\\b(?:${keywords})\\b|\\b\\d+(?:\\.\\d+)?\\b`, "g");
+  const keywords = language === "python" ? "async|await|def|return|import|from|as|class|if|elif|else|with|for|in|while|try|except|raise|None|True|False" : language === "bash" ? "if|then|else|elif|fi|for|in|do|done|case|esac|while|until|function|export|local|readonly|return|exit|set|source|cd|echo|printf|grep|awk|sed|cat|sudo|mkdir|rm|cp|mv|git|curl|wget|npm|bun|go|python|node" : "async|await|const|let|var|function|return|type|interface|import|from|export|class|new|if|else|for|of|try|catch|throw|null|true|false";
+  const tokens = new RegExp(`${language === "python" || language === "bash" ? "#.*" : "//.*"}|"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\\b(?:${keywords})\\b|\\$[A-Za-z_][A-Za-z0-9_]*|\\b\\d+(?:\\.\\d+)?\\b`, "g");
   let cursor = 0;
   let result = "";
   for (const token of line.matchAll(tokens)) {
@@ -132,9 +143,15 @@ function renderAttachment(item, payload, ordinal) {
 
 function rawRecord(event, raw) {
   const messageBlocks = eventMessages(event).map((message) => recordedContent(message, event.output, raw)).filter((content) => content != null);
-  if (messageBlocks.length) return messageBlocks.map((content) => Array.isArray(content) ? content.map((block) => typeof block?.text === "string" ? pre(block.text) : fold(escapeHtml(block?.type ?? "内容块"), pre(JSON.stringify(block, null, 2)))).join("") : pre(content)).join("");
+  if (messageBlocks.length) return `<div class="detail-actions"><button class="quiet" data-copy-raw>复制原文</button></div>${messageBlocks.map((content) => Array.isArray(content) ? content.map((block) => typeof block?.text === "string" ? pre(block.text) : fold(escapeHtml(block?.type ?? "内容块"), pre(JSON.stringify(block, null, 2)))).join("") : pre(content)).join("")}`;
   const present = [["请求原文", raw.rawRequest], ["响应原文", raw.rawResponse]].filter(([, value]) => value != null);
-  return present.map(([title, value]) => fold(title, pre(typeof value === "string" ? value : JSON.stringify(value, null, 2)))).join("") || "未保存原文";
+  return present.length ? `<div class="detail-actions"><button class="quiet" data-copy-raw>复制原文</button></div>${present.map(([title, value]) => fold(title, pre(typeof value === "string" ? value : JSON.stringify(value, null, 2)))).join("")}` : "未保存原文";
+}
+
+function rawRecordText(event, raw) {
+  const messageBlocks = eventMessages(event).map((message) => recordedContent(message, event.output, raw)).filter((content) => content != null);
+  if (messageBlocks.length) return messageBlocks.map((content) => typeof content === "string" ? content : JSON.stringify(content, null, 2)).join("\n\n");
+  return [["请求原文", raw.rawRequest], ["响应原文", raw.rawResponse]].filter(([, value]) => value != null).map(([title, value]) => `${title}\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`).join("\n\n");
 }
 
 export function setupInspector(body, api, notify, navigate) {
@@ -151,13 +168,14 @@ export function setupInspector(body, api, notify, navigate) {
     if (!refresh) { currentTab = "summary"; wrap = lastWrap; rawArgs = false; }
     const program = codeProgram(event);
     const call = event.call;
+    const shell = shellProgram(event);
     const output = call?.result?.content ?? event.content;
     const failed = event.isError || call?.result?.isError;
     const tabs = [["summary", "概述"]];
     if (event.kind === "request" || call || event.kind === "user" || event.components) tabs.push(["input", "输入"]);
     if (["request", "assistant", "tool"].includes(event.kind)) tabs.push(["output", call ? "结果" : "输出"]);
     tabs.push(["timing", "计时"]);
-    if (program) tabs.push(["code", "代码"]);
+    if (program || shell) tabs.push(["code", "代码"]);
     if (request.hasRaw) tabs.push(["raw", "原文"]);
     if (!tabs.some(([key]) => key === currentTab)) currentTab = "summary";
     const nav = document.createElement("nav");
@@ -166,6 +184,7 @@ export function setupInspector(body, api, notify, navigate) {
     const panel = document.createElement("div");
     body.replaceChildren(nav, panel);
     let trace;
+    let rawClipboard = "";
     const getTrace = () => trace ??= api(`/api/trace?id=${encodeURIComponent(event.traceId)}`).catch((error) => { trace = null; throw error; });
     const copy = (text) => navigator.clipboard.writeText(text).then(() => notify("已复制"), () => notify("无法复制，请手动选择内容"));
     const copyAction = (name, value) => typeof value === "string" && value.length ? `<button class="quiet detail-copy" data-copy="${name}">复制</button>` : "";
@@ -176,7 +195,7 @@ export function setupInspector(body, api, notify, navigate) {
     };
     const tabBody = (tab) => {
       if (tab === "raw") return '<p class="muted" data-raw>正在读取原文…</p>';
-      if (tab === "code") return `<div class="detail-actions"><button class="quiet" data-wrap aria-pressed="${wrap}">换行</button><button class="quiet" data-args aria-pressed="${rawArgs}">{ }</button>${copyAction(rawArgs ? "arguments" : "source", rawArgs ? program.raw : program.source)}</div>${rawArgs ? pre(program.raw) : programCode(program, wrap)}`;
+      if (tab === "code") return shell ? `<div class="detail-actions">${copyAction("source", shell.source)}</div>${programCode(shell, true)}` : `<div class="detail-actions"><button class="quiet" data-wrap aria-pressed="${wrap}">换行</button><button class="quiet" data-args aria-pressed="${rawArgs}">{ }</button>${copyAction(rawArgs ? "arguments" : "source", rawArgs ? program.raw : program.source)}</div>${rawArgs ? pre(program.raw) : programCode(program, wrap)}`;
       if (tab === "timing") return facts(event.kind === "request" || event.output && event.kind === "assistant" ? [["网关收到请求", dateTime(request.startedAt)], ["完成通知", request.durationMs == null ? "未知" : dateTime(request.endedAt)], ["请求总时长", duration(request.durationMs)], ["首 Token (TTFT)", "未采集"], ["生成时间 / 速率", "未采集"], ["重试次数", "未采集"]] : [["观察时间", dateTime(event.startedAt)], ...(event.kind === "tool" ? [["首次观察到结果", dateTime(event.resultObservedAt)], ["工具执行耗时", "未采集"]] : [])]);
       if (tab === "input") {
         if (call) return `${copyAction("arguments", call.arguments)}${heading("参数", '<div data-tree="arguments"></div>')}${event.schema ? fold("当时的工具定义", pre(event.schema)) : ""}`;
@@ -188,9 +207,9 @@ export function setupInspector(body, api, notify, navigate) {
         if (event.kind === "request") return response();
         return `${copyAction("output", output)}${event.reasoning ? heading("响应推理摘要", markdown(event.reasoning)) : ""}${markdown(output)}<div data-attachments>${attachments(event)}</div>`;
       }
-      if (event.kind === "request") return facts([["模型", request.model || "未知"], ["状态", statusLabels[request.status] ?? "未知"], ["结束原因", request.finishReason || "未知"], ["请求时长", duration(request.durationMs)], ...(request.error ? [["错误", request.error]] : [])]) + usage(request, event) + context(request, previous, event);
-      if (event.kind === "tool") return `${facts([["工具", event.text], ["状态", failed ? "错误" : output == null ? "尚未观察到结果" : "已观察到结果"]])}${call ? heading("参数", pre(program?.description || call.arguments || "（无参数）")) : ""}${heading("结果", result())}`;
-      return `${event.note ? `<p class="muted">${escapeHtml(event.note)}</p>` : ""}${failed ? '<p class="error">请求未成功完成，已记录的部分输出仍可查看。</p>' : ""}${event.output ? usage(request, event) : ""}${event.reasoning ? heading("响应推理摘要", markdown(event.reasoning)) : ""}${markdown(event.content ?? (event.kind === "turn" ? event.text : ""))}<div data-attachments>${attachments(event)}</div>${event.components ? componentRows(event.components) : ""}${event.removed?.length ? heading("已移除", componentRows(event.removed)) : ""}`;
+      if (event.kind === "request") return `<div class="detail-actions"><button class="quiet" data-copy-panel>复制概述</button></div>${facts([["模型", request.model || "未知"], ["状态", statusLabels[request.status] ?? "未知"], ["结束原因", request.finishReason || "未知"], ["请求时长", duration(request.durationMs)], ...(request.error ? [["错误", request.error]] : [])])}${usage(request, event)}${context(request, previous, event)}`;
+      if (event.kind === "tool") return `<div class="detail-actions"><button class="quiet" data-copy-panel>复制概述</button></div>${facts([["工具", event.text], ["状态", failed ? "错误" : output == null ? "尚未观察到结果" : "已观察到结果"]])}${call ? heading("参数", shell ? programCode(shell, true) : program ? pre(program.description) : pre(prettyJSON(call.arguments))) : ""}${heading("结果", result())}`;
+      return `<div class="detail-actions"><button class="quiet" data-copy-panel>复制概述</button></div>${event.note ? `<p class="muted">${escapeHtml(event.note)}</p>` : ""}${failed ? '<p class="error">请求未成功完成，已记录的部分输出仍可查看。</p>' : ""}${event.output ? usage(request, event) : ""}${event.reasoning ? heading("响应推理摘要", markdown(event.reasoning)) : ""}${markdown(event.content ?? (event.kind === "turn" ? event.text : ""))}<div data-attachments>${attachments(event)}</div>${event.components ? componentRows(event.components) : ""}${event.removed?.length ? heading("已移除", componentRows(event.removed)) : ""}`;
     };
 
     function render(tab) {
@@ -211,7 +230,10 @@ export function setupInspector(body, api, notify, navigate) {
       getTrace().then((raw) => {
         if (selection !== token || !spot.isConnected) return;
         if (spot.hasAttribute("data-attachments")) spot.innerHTML = attachments(event, raw);
-        else spot.innerHTML = rawRecord(event, raw);
+        else {
+          rawClipboard = rawRecordText(event, raw);
+          spot.innerHTML = rawRecord(event, raw);
+        }
       }, () => { if (spot.isConnected && spot.hasAttribute("data-raw")) spot.textContent = "无法读取原文"; });
     }
 
@@ -224,7 +246,13 @@ export function setupInspector(body, api, notify, navigate) {
       if (!button) return;
       if (button.hasAttribute("data-wrap")) { lastWrap = wrap = !wrap; render("code"); panel.querySelector("[data-wrap]").focus(); }
       if (button.hasAttribute("data-args")) { rawArgs = !rawArgs; render("code"); panel.querySelector("[data-args]").focus(); }
-      if (button.dataset.copy) void copy({ output, arguments: call?.arguments, source: program?.source }[button.dataset.copy]);
+      if (button.dataset.copy) void copy({ output, arguments: call?.arguments, source: program?.source ?? shell?.source }[button.dataset.copy]);
+      if (button.hasAttribute("data-copy-panel")) {
+        const content = panel.cloneNode(true);
+        content.querySelectorAll("button").forEach((item) => item.remove());
+        void copy(content.innerText.trim());
+      }
+      if (button.hasAttribute("data-copy-raw")) void copy(rawClipboard);
       if (button.hasAttribute("data-jump")) navigate(`${event.resultTraceId}:request:0`);
       if (button.hasAttribute("data-reply")) navigate(event.outputId);
       if (button.hasAttribute("data-lightbox")) {

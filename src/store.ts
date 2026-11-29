@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import type { HookContext, ParsedRequest, ParsedResponse } from "./types";
 import type { ContextDelta } from "./diff";
 import { summarize } from "./parsers/common";
-import { compactComponent, compactTrace, redact, truncate } from "./privacy";
+import { compactComponent, compactTrace, truncate } from "./privacy";
 
 export interface StoreOptions {
   path: string;
@@ -170,8 +170,9 @@ export class TraceStore {
     const query = input.ctx.query || input.parsed?.query || "";
     const parsedRequest = input.parsed;
     const raw = this.recordRaw();
+    const savedRequest = raw ? parsedRequest : compactTrace(parsedRequest, null, this.recordConversationText()).request;
     const request = raw
-      ? truncate(JSON.stringify(redact(input.body)), 2 * 1024 * 1024)
+      ? truncate(JSON.stringify(input.body), 2 * 1024 * 1024)
       : null;
     this.db.query(`
       INSERT INTO traces (
@@ -185,11 +186,11 @@ export class TraceStore {
       input.ctx.cwd || "", input.ctx.protocol || "unknown", parsedRequest?.model || input.ctx.model || "",
       input.ctx.stream === true ? 1 : 0, parsedRequest?.kind || "unknown",
       parsedRequest?.kindEvidence || "unknown", parsedRequest?.kindConfidence ?? 0,
-      summarize(query), now, request, JSON.stringify(raw ? parsedRequest : compactTrace(parsedRequest, null).request),
+      summarize(query), now, request, JSON.stringify(savedRequest),
       parsedRequest?.components.map((item) => item.hash).join(":") || "",
       parsedRequest?.components.reduce((total, item) => total + item.estimatedTokens, 0) ?? 0,
       JSON.stringify({ input: null, output: null, cached: null, cacheWrite: null, reasoning: null, source: "unknown" }),
-      JSON.stringify(raw ? parsedRequest?.components ?? [] : compactTrace(parsedRequest, null).request?.components ?? []),
+      JSON.stringify(savedRequest?.components ?? []),
     );
     this.prune();
     return this.get(input.id)!;
@@ -201,8 +202,9 @@ export class TraceStore {
     if (!current) return null;
     const durationMs = Math.max(0, endedAt - current.startedAt);
     const raw = this.recordRaw();
+    const savedResponse = raw ? response : compactTrace(null, response, this.recordConversationText()).response;
     const responseJson = raw && body !== null
-      ? truncate(JSON.stringify(redact(body)), 2 * 1024 * 1024)
+      ? truncate(JSON.stringify(body), 2 * 1024 * 1024)
       : null;
     const status = success === true ? "complete"
       : success === false ? (error ? "error" : "interrupted")
@@ -215,7 +217,7 @@ export class TraceStore {
       endedAt, durationMs, status, success === undefined ? null : success ? 1 : 0,
       summarize(response?.text ?? "", 4000), response?.reasoningSummary ?? "",
       response?.finishReason ?? null, responseJson,
-      response ? JSON.stringify(raw ? response : compactTrace(current.parsedRequestJson ? JSON.parse(current.parsedRequestJson) as ParsedRequest : null, response).response) : null, JSON.stringify(response?.usage ?? {
+      savedResponse ? JSON.stringify(savedResponse) : null, JSON.stringify(response?.usage ?? {
         input: null, output: null, cached: null, cacheWrite: null, reasoning: null, source: "unknown",
       }), error ?? null, id,
     );
@@ -251,7 +253,7 @@ export class TraceStore {
       SELECT (SELECT COUNT(*) FROM traces WHERE started_at >= ?) AS requests,
              (SELECT MAX(started_at) FROM traces) AS lastRequestAt
     `).get(now - 86_400_000) as { requests: number; lastRequestAt: number | null };
-    return { ...activity, recordRaw: this.recordRaw(), updatedAt: now };
+    return { ...activity, recordRaw: this.recordRaw(), recordConversationText: this.recordConversationText(), updatedAt: now };
   }
 
   session(sessionKey: string, limit = 500, before?: number): TraceRow[] {
@@ -361,12 +363,13 @@ export class TraceStore {
   setRaw(enabled: boolean): void {
     this.db.transaction(() => {
       if (!enabled) {
+        const conversationText = this.recordConversationText();
         const rows = this.db.query(`SELECT id, parsed_request_json AS request, parsed_response_json AS response
           FROM traces WHERE request_json IS NOT NULL OR response_json IS NOT NULL`).all() as { id: string; request: string; response: string | null }[];
         const update = this.db.query(`UPDATE traces SET request_json = NULL, response_json = NULL,
           parsed_request_json = ?, parsed_response_json = ?, context_json = ?, response_text = ?, reasoning_summary = ? WHERE id = ?`);
         for (const row of rows) {
-          const { request, response } = compactTrace(JSON.parse(row.request), row.response ? JSON.parse(row.response) : null);
+          const { request, response } = compactTrace(JSON.parse(row.request), row.response ? JSON.parse(row.response) : null, conversationText);
           update.run(JSON.stringify(request), response ? JSON.stringify(response) : null, JSON.stringify(request?.components ?? []), response?.text ?? "", response?.reasoningSummary ?? "", row.id);
         }
         if (rows.length) {
@@ -388,6 +391,16 @@ export class TraceStore {
 
   recordRaw(): boolean {
     return this.rawPreference() ?? this.options.recordRaw;
+  }
+
+  recordConversationText(): boolean {
+    const row = this.db.query(`SELECT value FROM settings WHERE key = 'recordConversationText'`).get() as { value: string } | null;
+    return row?.value === "1";
+  }
+
+  setConversationText(enabled: boolean): void {
+    this.db.query(`INSERT INTO settings (key, value) VALUES ('recordConversationText', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(enabled ? "1" : "0");
   }
 
   setRawDefault(enabled: boolean): void {

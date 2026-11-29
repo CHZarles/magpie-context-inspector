@@ -13,7 +13,7 @@
       loading: "正在读取地址", ready: "地址已获取", unavailable: "未获取到地址", open: "在浏览器打开", retry: "重新读取",
       title: "上下文轨迹", description: "查看模型请求、工具调用与上下文变化。", address: "检查器地址", copy: "复制地址",
       overview: "采集概况", requests: "近 24 小时请求", lastRequest: "最近一次采集", storage: "内容存储模式",
-      privacy: "轨迹存储在本机。默认仅保存摘要和结构信息。", raw: "保存原文", summary: "仅保存摘要", empty: "尚未采集",
+      privacy: "轨迹存储在本机。默认仅保存摘要和结构信息。", raw: "完整请求/响应包", conversation: "对话文字", summary: "仅保存摘要", empty: "尚未采集",
       openHint: "完整轨迹将在本机默认浏览器打开。", copyHint: "复制地址后，粘贴到本机浏览器打开。",
       failed: "无法读取地址。若重试仍失败，请查看插件的 service.log。", copied: "地址已复制。",
       manual: "地址已选中，可以手动复制。", openFailed: "浏览器未能打开。请复制地址后手动打开。",
@@ -22,7 +22,7 @@
       loading: "Reading address", ready: "Address available", unavailable: "Address unavailable", open: "Open in browser", retry: "Try again",
       title: "Context Inspector", description: "Review model requests, tool calls, and context changes.", address: "Inspector address", copy: "Copy address",
       overview: "Capture overview", requests: "Requests in the last 24 hours", lastRequest: "Last captured request", storage: "Storage mode",
-      privacy: "Traces stay on this computer. The default stores summaries and structure.", raw: "Raw content", summary: "Summaries only", empty: "No requests yet",
+      privacy: "Traces stay on this computer. The default stores summaries and structure.", raw: "Full request/response bodies", conversation: "Conversation text", summary: "Summaries only", empty: "No requests yet",
       openHint: "The full trace opens in your default browser.", copyHint: "Copy the address and paste it into a browser on this computer.",
       failed: "Could not read the address. If retrying fails, check the plugin’s service.log.", copied: "Address copied.",
       manual: "Address selected. You can copy it manually.", openFailed: "Could not open the browser. Copy the address to open it manually.",
@@ -54,7 +54,7 @@
     retry.classList.toggle("hidden", phase !== "unavailable");
     requests.textContent = fresh ? new Intl.NumberFormat(locale).format(snapshot.requests) : "—";
     lastRequest.textContent = !fresh ? "—" : snapshot.lastRequestAt === null ? t("empty") : new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(snapshot.lastRequestAt);
-    storage.textContent = fresh ? t(snapshot.recordRaw ? "raw" : "summary") : "—";
+    storage.textContent = fresh ? t(snapshot.recordRaw ? "raw" : snapshot.recordConversationText ? "conversation" : "summary") : "—";
     let message = "";
     if (feedback) message = t(feedback);
     else if (available) message = t(canOpen ? "openHint" : "copyHint");
@@ -74,7 +74,7 @@
       const script = document.createElement("script");
       globalThis.inspectorPort = undefined;
       globalThis.inspectorDashboard = undefined;
-      script.src = `inspector-port-${preferredPort}.js?t=${Date.now()}`;
+      script.src = `.runtime/inspector-port-${preferredPort}.js?t=${Date.now()}`;
       script.onerror = error;
       script.onload = () => {
         const published = globalThis.inspectorPort;

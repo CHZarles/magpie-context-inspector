@@ -59,6 +59,17 @@ summary { cursor: pointer; }
 .session-header { display: flex; gap: 12px; align-items: center; padding: 0 12px; min-height: 38px; border-bottom: 1px solid var(--line); }
 h1 { font-size: 13px; font-weight: 500; margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-header > span { flex: 0 1 260px; text-align: right; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }
+#open-export { flex: none; padding: 2px 7px; margin-left: auto; font-size: 11px; }
+#conversation-export { width: min(440px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 18px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--fg); }
+#conversation-export::backdrop { background: #0008; }
+#conversation-export header, .export-roles { display: flex; align-items: center; gap: 12px; }
+#conversation-export header { justify-content: space-between; }
+#conversation-export h2 { font-size: 16px; margin: 0; }
+#export-session { overflow-wrap: anywhere; }
+#export-filters { min-width: 0; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 5px; }
+#export-keyword { width: 100%; margin: 3px 0 8px; }
+.export-roles label { display: flex; align-items: center; gap: 4px; }
+#export-status:empty { display: none; }
 /* Adapted from DeepSeek Harness ui-trajectory: compact toolbar, 50px lanes,
    38px event rows and an independent inspector. See THIRD_PARTY_NOTICES.md. */
 .toolbar { min-height: 32px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 8px; border-bottom: 1px solid var(--line); }

@@ -3,5 +3,6 @@ node_modules/
 *.sqlite-wal
 *.sqlite-shm
 thoughts.jsonl
+page/.runtime/
 page/inspector-port-*.js
 page/inspector-port-*.js.*.tmp

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { projectTrajectory, componentsOf, componentDelta } from "../page/trajectory.js";
+import { projectTrajectory, componentsOf, componentDelta, conversationMarkdown } from "../page/trajectory.js";
 import { parseRequest } from "../src/parsers";
 import { codeProgram } from "../page/inspector.js";
 import { deriveTimeline, focusIndexes } from "../page/overview.js";
@@ -32,6 +32,75 @@ test("prompt updates do not repeat the user prompt or imply a history replacemen
 test("a genuinely repeated user message is retained when appended to history", () => {
   const events = projectTrajectory([request("r1", [user]), request("r2", [user, { role: "assistant", content: "Done" }, user])]);
   expect(events.filter((event) => event.kind === "user")).toHaveLength(2);
+});
+
+test("a rebuilt Codex snapshot does not replay user history or turn client context into dialogue", () => {
+  const earlier = { role: "user", content: "Earlier feedback" };
+  const workspace = { role: "user", content: "# AGENTS.md instructions for /project\n\n<INSTRUCTIONS>Workspace rules</INSTRUCTIONS>" };
+  const handoff = { role: "user", content: "Another language model started to solve this problem and produced a summary of its thinking process. Here is the summary produced by the other language model, use it to continue:\nPrevious work" };
+  const browser = { role: "user", content: '<external_browser_tabs>\n<in-app-browser-context source="ambient-ui-state">Browser state</in-app-browser-context>\n</external_browser_tabs>' };
+  const next = { role: "user", content: "First question after compaction" };
+  const before = [user, { role: "assistant", content: "Old reply" }, earlier];
+  const after = [user, earlier, workspace, handoff, browser, next];
+  const requests = [before, after].map((input, index) => ({
+    id: `r${index + 1}`, agent: "codex", startedAt: index + 1, request: parseRequest("responses", { input }),
+  }));
+  const events = projectTrajectory(requests).filter((event) => event.traceId === "r2");
+  expect(events.filter((event) => event.kind === "user").map((event) => event.text)).toEqual([next.content]);
+  expect(events.find((event) => event.kind === "turn")?.text).toBe(`轮次 · ${next.content}`);
+  expect(events.filter((event) => event.kind === "context" && event.message).map((event) => event.content)).toEqual([workspace.content, handoff.content, browser.content]);
+  expect(events.filter((event) => event.kind === "request")).toHaveLength(1);
+  expect(events.some((event) => event.kind === "compaction")).toBe(false);
+  const markdown = conversationMarkdown(requests, new Set(["user"]), "");
+  expect(markdown.match(/Earlier feedback/g)).toHaveLength(1);
+  expect(markdown).not.toMatch(/Workspace rules|Previous work|Browser state/);
+});
+
+test("a rewritten snapshot matches retained user messages by occurrence, including its shared prefix", () => {
+  const earlier = { role: "user", content: "Earlier feedback" };
+  const requests = [request("r1", [user, { role: "assistant", content: "Old reply" }, user, earlier]), request("r2", [user, earlier, user, user])];
+  const events = projectTrajectory(requests);
+  expect(events.filter((event) => event.traceId === "r2" && event.kind === "user").map((event) => event.text)).toEqual([user.content]);
+});
+
+test("a Codex client context update alone does not start a new turn", () => {
+  const browser = { role: "user", content: '<external_browser_tabs><in-app-browser-context source="ambient-ui-state">Browser state</in-app-browser-context></external_browser_tabs>' };
+  const events = projectTrajectory([request("r1", [user]), { ...request("r2", [user, browser]), agent: "codex" }]);
+  expect(events.filter((event) => event.kind === "turn").map((event) => event.traceId)).toEqual(["r1"]);
+  expect(events.find((event) => event.traceId === "r2" && event.kind === "context")?.content).toBe(browser.content);
+});
+
+test("conversation export filters visible text and keeps Markdown inside literal blocks", () => {
+  const reply = { role: "assistant", content: "Read the guide\n~~~\n<img src=external>" };
+  const recorded = [
+    request("r1", [system, user], { text: reply.content, reasoningSummary: "Secret reasoning" }),
+    { ...request("sub", [{ role: "user", content: "Read private subagent task" }]), kind: "subagent" },
+    request("r2", [system, user, reply, { role: "tool", content: "Read private tool output" }, { role: "user", content: "Next question" }]),
+  ];
+  const markdown = conversationMarkdown(recorded, new Set(["user", "assistant"]), "  READ  ");
+  expect(markdown).toContain("## 用户");
+  expect(markdown).toContain("## 助手");
+  expect(markdown).toContain("~~~~\nRead the guide\n~~~\n<img src=external>\n~~~~");
+  expect(markdown.match(/Read README\.md/g)).toHaveLength(1);
+  expect(markdown.match(/Read the guide/g)).toHaveLength(1);
+  expect(markdown).not.toMatch(/Next question|Secret reasoning|private|Be precise/);
+  expect(conversationMarkdown(recorded, new Set(["user"]), "Read the guide")).toBe("");
+});
+
+test("conversation export uses saved text before filtering and marks unrecoverable summaries", () => {
+  const full = "First line.\n".repeat(45) + "RECOVERED USER TAIL";
+  const older = request("older", [{ role: "user", content: full }], { text: "Short reply\n[truncated]" });
+  older.request!.messages[0].text = full.slice(0, 400) + "\n[truncated]";
+  const first = { ...older, responseSummary: "Short reply with a longer saved paragraph" };
+  const later = request("later", [{ role: "user", content: full }, { role: "user", content: "Follow-up" }]);
+  const roles = new Set(["user", "assistant"]);
+  const recovered = conversationMarkdown([first, later], roles, "recovered user tail");
+  expect(recovered).toContain(full);
+  expect(recovered).not.toContain("已存摘要");
+  const summary = conversationMarkdown([first], roles, "longer saved paragraph");
+  expect(summary).toContain("Short reply with a longer saved paragraph");
+  expect(summary).toContain("已存摘要");
+  expect(conversationMarkdown([first], roles, "")).toContain("用户 · 1970-01-01T00:00:01.000Z · 已存摘要");
 });
 
 test("legacy double-counted system components are hidden without rewriting saved data", () => {

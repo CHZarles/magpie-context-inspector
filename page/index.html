@@ -13,8 +13,10 @@
     <details class="settings">
       <summary>记录设置</summary>
       <div class="settings-panel">
-        <label><input id="raw" type="checkbox" disabled> 保存后续请求的完整原文</label>
-        <p>默认仅保存结构和截断摘要。关闭原文记录会删除已保存原文。</p>
+        <label><input id="conversation-text" type="checkbox" disabled> 保存后续对话文字</label>
+        <p>保留完整用户和助手正文，以及工具调用参数和结果；不保存完整请求/响应 JSON。系统指令和工具定义仍使用摘要。文字可能含凭据，请保护本地数据库和备份。</p>
+        <label><input id="raw" type="checkbox" disabled> 保存完整请求/响应包</label>
+        <p>保存 Magpie 收到和返回的完整 JSON 正文（每段最多 2 MiB，不含 HTTP 头）。可能包含访问令牌、Cookie 等凭据。两种模式互斥；关闭完整包会删除已保存的包原文，再按当前模式保留文字或摘要。</p>
         <button id="clear" class="quiet danger">清空所有记录…</button>
       </div>
     </details>
@@ -31,7 +33,7 @@
       </details>
     </aside>
     <section class="workspace">
-      <div class="session-header"><h1 id="session-title">选择一个会话</h1><span id="session-meta"></span></div>
+      <div class="session-header"><h1 id="session-title">选择一个会话</h1><span id="session-meta"></span><button id="open-export" class="quiet" type="button" disabled>导出对话</button></div>
       <div class="toolbar">
         <div class="trajectory-actions" role="group" aria-label="轨迹显示">
           <button id="fold-turns" aria-pressed="false" title="折叠或展开所有轮次">轮次</button>
@@ -67,6 +69,27 @@
       <div id="detail-body" class="detail-body"></div>
     </aside>
   </main>
+  <dialog id="conversation-export" aria-labelledby="export-title">
+    <header>
+      <h2 id="export-title">导出对话</h2>
+      <form method="dialog"><button class="quiet" aria-label="关闭导出">关闭</button></form>
+    </header>
+    <p id="export-session"></p>
+    <p id="export-recording-note" class="muted">导出只使用已保存的对话内容；已截断的历史记录无法恢复。</p>
+    <form id="export-form">
+      <fieldset id="export-filters">
+        <legend>筛选消息</legend>
+        <label for="export-keyword">关键词</label>
+        <input id="export-keyword" type="search" placeholder="留空导出全部匹配角色的消息">
+        <div class="export-roles">
+          <label><input name="role" type="checkbox" value="user" checked> 用户</label>
+          <label><input name="role" type="checkbox" value="assistant" checked> 助手</label>
+        </div>
+      </fieldset>
+      <p id="export-status" role="status"></p>
+      <button id="download-conversation" class="quiet">下载 Markdown</button>
+    </form>
+  </dialog>
   <dialog id="lightbox"><form method="dialog"><button class="quiet" aria-label="关闭图片">×</button></form><img alt="记录中的图片"></dialog>
   <div id="overview-tooltip" class="overview-tooltip hidden" role="tooltip"></div>
   <div id="toast" class="toast hidden" role="status"></div>
